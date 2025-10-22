@@ -19,5 +19,18 @@
 #define PROV_AP_SSID "Roometrix"
 #define PROV_AP_PASS "ConfigureME"
 
-#endif // SECRETS_H
+// Server address used by the firmware's HTTP client (Data Collector)
+// Replace with your server IP/hostname and port if different.
+#ifndef SERVER_HOST
+#define SERVER_HOST "10.134.178.165"
+#endif
+#ifndef SERVER_PORT
+#define SERVER_PORT 8080
+#endif
 
+// Optional build-time sensor identifier used in POST payloads
+#ifndef SENSOR_ID
+#define SENSOR_ID 1
+#endif
+
+#endif // SECRETS_H

@@ -25,9 +25,21 @@ WiFiManager_ESP32 wifiManager;
 HTTPApi* api = nullptr;
 LED_D2 led;
 
-bool apMode = false;
+// Keep a small compile-time reference to SERVER_HOST/PORT so static analysis
+// recognizes that including secrets.h is intentional. These are compile-time
+// constants only and do not change runtime behavior.
+#if defined(SERVER_HOST)
+static constexpr const char* cfg_server_host = SERVER_HOST;
+#else
+static constexpr const char* cfg_server_host = "";
+#endif
+#if defined(SERVER_PORT)
+static constexpr int cfg_server_port = SERVER_PORT;
+#else
+static constexpr int cfg_server_port = 0;
+#endif
+
 unsigned long lastReadTime = 0;
-unsigned long lastWifiCheck = 0;
 
 // ===== SETUP =====
 void setup() {
@@ -55,13 +67,24 @@ void setup() {
     bool connected = wifiManager.autoConnect(nullptr, nullptr);
     if (connected) {
         led.setMode(LED_D2::MODE_CONNECTED);
-        api = new HTTPApi(mhz, &wifiManager, 80);
+        // Build server base from compile-time macros in secrets.h
+        String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
+        // Initialize NTP so timestamps produced by the client are real ISO instants
+        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        // Try briefly to obtain time (non-blocking overall, small blocking here to improve chance of sync)
+        struct tm timeinfo{};
+        unsigned long tstart = millis();
+        while (!getLocalTime(&timeinfo) && (millis() - tstart) < 2000) {
+            delay(200);
+        }
+        api = new HTTPApi(mhz, &wifiManager, serverBase, 80);
+        // Provide microphone instance so HTTPApi can include real noise level
+        api->setMicrophone(&mic);
         api->begin();
     } else {
         // If not connected, WiFiManager started AP portal; set LED according to provision outcome
         if (wifiManager.isAPMode()) {
             led.setMode(wifiManager.isProvisionFailed() ? LED_D2::MODE_PROVISION_FAILED : LED_D2::MODE_DISCONNECTED);
-            apMode = true;
         } else {
             led.setMode(LED_D2::MODE_DISCONNECTED);
         }
@@ -87,7 +110,10 @@ void loop() {
         // Reconnected
         led.setMode(LED_D2::MODE_CONNECTED);
         if (!api) {
-            api = new HTTPApi(mhz, &wifiManager, 80);
+            // Build server base from compile-time macros in secrets.h
+            String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
+            api = new HTTPApi(mhz, &wifiManager, serverBase, 80);
+            api->setMicrophone(&mic);
             api->begin();
         }
     }

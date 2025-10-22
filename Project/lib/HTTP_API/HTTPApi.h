@@ -2,78 +2,87 @@
 #define HTTPAPI_H
 
 #include <Arduino.h>
-#include <WebServer.h>
 
 // Forward declarations to avoid requiring headers here
 class MHZ19C;
 class WiFiManager_ESP32;
+class INMP441;
 
 /**
  * @file HTTPApi.h
- * @brief Minimal HTTP REST API for exposing sensor and WiFi status and actions.
+ * @brief Lightweight HTTP client used by the device to send data to a Data Collector
  *
- * The HTTPApi class wraps a WebServer instance and registers a few
- * lightweight endpoints that allow remote monitoring and simple control
- * (e.g. triggering sensor calibration).
+ * This class implements a small state machine that follows the sequence requested
+ * by the Data Collector API documentation:
+ *  1) Ping the server (GET /api/v1/sensor/ping) until a 200 OK is received (retry every 10s)
+ *  2) POST a single sensor reading to /api/v1/sensor and wait for 200 OK
+ *     - if POST fails, go back to step (1)
+ *  3) On success, wait 30s and repeat from step (1)
  *
- * External libraries used:
- * - WebServer (ESP32 core) for HTTP handling
- * - ArduinoJson (used in implementation) for JSON serialization
+ * The public interface keeps the same methods used in `main.cpp`: constructor,
+ * `begin()` and `handle()` so integration is minimal. The class uses the
+ * provided `MHZ19C*` sensor pointer to fill CO2/temperature values. Missing
+ * fields are replaced by dummy constants as required.
  */
 class HTTPApi {
 public:
     /**
-     * @brief Construct the HTTP API wrapper.
-     * @param sensor Pointer to MHZ19C sensor instance (may be nullptr if sensor not present)
-     * @param wifi Pointer to WiFiManager_ESP32 instance used for WiFi status
-     * @param port TCP port to listen on (default 80)
-     *
-     * The constructor stores the pointers and initializes the internal WebServer
-     * instance bound to the provided port. Handlers are registered in begin().
+     * @brief Construct the HTTP API client.
+     * @param sensor Pointer to MHZ19C sensor instance (may be nullptr)
+     * @param wifi Pointer to WiFiManager_ESP32 used for network state
+     * @param port Unused for client mode; kept for backwards compatibility with existing calls
      */
     HTTPApi(MHZ19C* sensor, WiFiManager_ESP32* wifi, uint16_t port = 80);
 
     /**
-     * @brief Register HTTP handlers and start the internal WebServer.
-     *
-     * Call this after WiFi is connected (or when you want the API to be available).
+     * @brief Construct the HTTP API client with explicit server base URL.
+     * @param serverBase Full base URL (e.g. "http://192.168.1.100:8080")
+     */
+    HTTPApi(MHZ19C* sensor, WiFiManager_ESP32* wifi, String serverBase, uint16_t port = 80);
+
+    /**
+     * @brief Initialize internal state. Call once after object creation.
      */
     void begin();
 
     /**
-     * @brief Process incoming HTTP clients.
+     * @brief Periodic handler that must be called from the main loop.
      *
-     * Call this from the main loop to allow the server to handle requests.
+     * The handler drives the ping/post state machine and performs network requests
+     * when timers expire.
      */
     void handle();
+
+    /**
+     * @brief Provide microphone instance so HTTPApi can include measured noise level in payloads.
+     * @param mic Pointer to INMP441 instance (may be nullptr)
+     */
+    void setMicrophone(INMP441* mic) { _mic = mic; }
 
 private:
     MHZ19C* _sensor;                ///< optional pointer to CO2 sensor
     WiFiManager_ESP32* _wifi;       ///< pointer to WiFi manager for network info
-    WebServer _server;              ///< internal HTTP server instance
+    INMP441* _mic;                  ///< optional pointer to microphone for SPL (noise) readings
 
-    /**
-     * @brief Handler for GET /api/status
-     *
-     * Builds a small JSON document with sensor values (co2, temperature, warming)
-     * and WiFi information (connected, ip, rssi) and sends it with content-type
-     * application/json.
-     */
-    void handleStatus();
+    // State machine for ping -> send sequence
+    enum State { STATE_PING, STATE_SEND };
+    State _state;
 
-    /**
-     * @brief Handler for POST /api/calibrate
-     *
-     * Triggers sensor calibration (calibrateZero) when a sensor is available.
-     * Returns a JSON result: {"result":"ok"} on success or
-     * {"result":"no-sensor"} with HTTP 500 if no sensor is attached.
-     */
-    void handleCalibrate();
+    // Timing control (milliseconds)
+    unsigned long _lastActionMillis;
+    unsigned long _pingIntervalMs;  // retry ping every 10s when pinging
+    unsigned long _sendIntervalMs;  // cycle every 30s after successful send
 
-    /**
-     * @brief Generic not-found handler that returns HTTP 404.
-     */
-    void handleNotFound();
+    // Server base URL (default can be changed in the implementation)
+    String _serverBase;
+
+    // Next delay before performing the next action (ms)
+    unsigned long _nextDelayMs;
+
+    // Helper actions
+    bool doPing();                 ///< perform GET /api/v1/sensor/ping
+    bool sendReading();            ///< perform POST /api/v1/sensor with JSON payload
+    String makeIsoTimestamp();     ///< produce ISO-8601 UTC timestamp
 };
 
 #endif // HTTPAPI_H

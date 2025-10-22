@@ -2,47 +2,70 @@
 #include "WiFiManager_ESP32.h"
 #include "HTTPApi.h"
 #include "LED_D2.h"
+#include "MHZ19C.h"
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#error "secrets.h is required for tests: define PROV_AP_SSID/PROV_AP_PASS or WIFI_SSID/WIFI_PASSWORD"
+#endif
 
 // The provisioning AP defaults are provided by the library (DEFAULT_PROV_AP_*) or
-// by compile-time secrets in `secrets.h` (optional). Mains should not include secrets.h.
+// by compile-time secrets in `secrets.h`.
 
 WiFiManager_ESP32 wifi;
 HTTPApi* api = nullptr;
 LED_D2 led;
+MHZ19C* mhz = nullptr;
 
 void setup() {
     Serial.begin(115200);
     delay(200);
-    Serial.println("\nStarting - WiFi + HTTP API + LED");
+    Serial.println("\nStarting - WiFi + HTTP API + LED + MHZ19C");
 
-    // Initialize LED driver (non-blocking patterns handled in loop via led.update())
     led.begin();
+
+    // Initialize MH-Z19C on Serial2 using library convenience init()
+    mhz = new MHZ19C(&Serial2);
+    mhz->init();
 
     // Use library defaults / compile-time secrets for provisioning AP
     bool connected = wifi.autoConnect(nullptr, nullptr);
     if (connected) {
         Serial.printf("Connected. IP: %s\n", wifi.getLocalIP().c_str());
-        // Solid ON when connected
         led.setMode(LED_D2::MODE_CONNECTED);
-        api = new HTTPApi(nullptr, &wifi, 80);
+        api = new HTTPApi(mhz, &wifi, 80);
         api->begin();
     } else {
         Serial.println("In AP provisioning mode.");
-        // Blink pattern while waiting for provisioning (or show provision failed)
         if (wifi.isAPMode()) led.setMode(LED_D2::MODE_DISCONNECTED);
     }
 }
 
 void loop() {
-    // Keep LED patterns updated
+    // LED background updates
     led.update();
 
-    // Let provisioning server handle clients when in AP mode
+    // If in AP mode, let the provisioning web server handle clients
     if (wifi.isAPMode()) wifi.handleClient();
 
-    // Handle API requests if available
+    // Handle API if active
     if (api) api->handle();
 
-    // Small sleep to yield CPU
-    delay(200);
+    // Debug: print sensor values every 5 seconds
+    static unsigned long last = 0;
+    unsigned long now = millis();
+    if (now - last >= 5000) {
+        last = now;
+        if (mhz) {
+            if (mhz->isWarming()) {
+                Serial.println("MH-Z19C warming up...");
+            } else {
+                int co2 = mhz->getCO2();
+                int t = mhz->getTemperature();
+                Serial.printf("CO2: %d ppm, Temp: %d C\n", co2, t);
+            }
+        }
+    }
+    delay(50);
 }

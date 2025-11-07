@@ -7,6 +7,8 @@
 class MHZ19C;
 class WiFiManager_ESP32;
 class INMP441;
+class ENS160;
+class AHT2x;
 
 /**
  * @file HTTPApi.h
@@ -19,26 +21,29 @@ class INMP441;
  *     - if POST fails, go back to step (1)
  *  3) On success, wait 30s and repeat from step (1)
  *
- * The public interface keeps the same methods used in `main.cpp`: constructor,
- * `begin()` and `handle()` so integration is minimal. The class uses the
- * provided `MHZ19C*` sensor pointer to fill CO2/temperature values. Missing
- * fields are replaced by dummy constants as required.
+ * Supports multiple sensor configurations:
+ * - MHZ19C for CO2 and temperature
+ * - ENS160 for TVOC and eCO2 (alternative CO2 source)
+ * - AHT21 for temperature and humidity
+ * - INMP441 for noise level (SPL)
  */
 class HTTPApi {
 public:
     /**
-     * @brief Construct the HTTP API client.
-     * @param sensor Pointer to MHZ19C sensor instance (may be nullptr)
+     * @brief Construct the HTTP API client with MHZ19C + optional ENS160/AHT21.
+     * @param mhz19c Pointer to MHZ19C sensor instance (may be nullptr)
+     * @param ens160 Pointer to ENS160 sensor instance (may be nullptr)
+     * @param aht2x Pointer to AHT2x sensor instance (may be nullptr)
      * @param wifi Pointer to WiFiManager_ESP32 used for network state
-     * @param port Unused for client mode; kept for backwards compatibility with existing calls
+     * @param port Unused for client mode; kept for backwards compatibility
      */
-    HTTPApi(MHZ19C* sensor, WiFiManager_ESP32* wifi, uint16_t port = 80);
+    HTTPApi(MHZ19C* mhz19c, ENS160* ens160, AHT2x* aht2x, WiFiManager_ESP32* wifi, uint16_t port = 80);
 
     /**
      * @brief Construct the HTTP API client with explicit server base URL.
      * @param serverBase Full base URL (e.g. "http://192.168.1.100:8080")
      */
-    HTTPApi(MHZ19C* sensor, WiFiManager_ESP32* wifi, String serverBase, uint16_t port = 80);
+    HTTPApi(MHZ19C* mhz19c, ENS160* ens160, AHT2x* aht2x, WiFiManager_ESP32* wifi, String serverBase, uint16_t port = 80);
 
     /**
      * @brief Initialize internal state. Call once after object creation.
@@ -47,9 +52,6 @@ public:
 
     /**
      * @brief Periodic handler that must be called from the main loop.
-     *
-     * The handler drives the ping/post state machine and performs network requests
-     * when timers expire.
      */
     void handle();
 
@@ -60,7 +62,9 @@ public:
     void setMicrophone(INMP441* mic) { _mic = mic; }
 
 private:
-    MHZ19C* _sensor;                ///< optional pointer to CO2 sensor
+    MHZ19C* _mhz19c;                ///< optional pointer to MHZ19C CO2 sensor
+    ENS160* _ens160;                ///< optional pointer to ENS160 air quality sensor
+    AHT2x* _aht2x;                  ///< optional pointer to AHT2x temperature/humidity sensor
     WiFiManager_ESP32* _wifi;       ///< pointer to WiFi manager for network info
     INMP441* _mic;                  ///< optional pointer to microphone for SPL (noise) readings
 
@@ -73,7 +77,7 @@ private:
     unsigned long _pingIntervalMs;  // retry ping every 10s when pinging
     unsigned long _sendIntervalMs;  // cycle every 30s after successful send
 
-    // Server base URL (default can be changed in the implementation)
+    // Server base URL
     String _serverBase;
 
     // Next delay before performing the next action (ms)

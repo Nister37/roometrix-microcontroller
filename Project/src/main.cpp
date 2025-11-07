@@ -1,7 +1,10 @@
 #include <Arduino.h>
 #include <SPIFFS.h>
+#include <Wire.h>
 
 #include "MHZ19C.h"
+#include "ENS160.h"
+#include "AHT2x.h"
 #include "INMP441.h"
 #include "WiFiManager_ESP32.h"
 #include "HTTPApi.h"
@@ -13,13 +16,13 @@
 #include "LED_D2.h"
 
 // ===== CONFIGURATION =====
-// Note: pin configuration moved into sensor libraries. Use small helper
-// function below to configure pins. This keeps `setup()` focused on high-level logic.
 #define READ_INTERVAL 5000
 #define WIFI_RECONNECT_INTERVAL 30000
 
 // ===== OBJECTS =====
 MHZ19C* mhz = nullptr;
+ENS160* ens160 = nullptr;
+AHT2x* aht2x = nullptr;
 INMP441 mic;
 WiFiManager_ESP32 wifiManager;
 HTTPApi* api = nullptr;
@@ -45,14 +48,28 @@ unsigned long lastReadTime = 0;
 void setup() {
     Serial.begin(115200);
     delay(500);
-    Serial.println("\n=== ESP32 - MH-Z19C + INMP441 ===\n");
+    Serial.println("\n=== ESP32 - MH-Z19C + ENS160 + AHT21 + INMP441 ===\n");
 
-    // Initialize MH-Z19C object
+    // Initialize MH-Z19C (CO2 sensor via UART)
     mhz = new MHZ19C(&Serial2);
-    // Use library init wrappers which set pins and begin
     mhz->init();
+    Serial.println("# MH-Z19C ready");
 
-    // Initialize INMP441 via its init() which sets default pins then begins
+    // Initialize I2C for ENS160 and AHT21
+    Wire.begin(ENS160_I2C_SDA, ENS160_I2C_SCL);
+    Wire.setClock(ENS160_I2C_FREQ);
+
+    // Initialize ENS160 sensor (Air Quality)
+    ens160 = new ENS160();
+    ens160->init();
+    Serial.println("# ENS160 ready");
+
+    // Initialize AHT21 sensor (Temperature & Humidity)
+    aht2x = new AHT2x();
+    aht2x->init();
+    Serial.println("# AHT21 ready");
+
+    // Initialize INMP441
     mic.init();
     Serial.println("# INMP441 SPL ready");
 
@@ -63,26 +80,21 @@ void setup() {
     // Initialize LED
     led.begin();
 
-    // High-level WiFi setup delegated to WiFiManager (tries prefs, secrets.h, fallback AP)
+    // WiFi setup
     bool connected = wifiManager.autoConnect(nullptr, nullptr);
     if (connected) {
         led.setMode(LED_D2::MODE_CONNECTED);
-        // Build server base from compile-time macros in secrets.h
         String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
-        // Initialize NTP so timestamps produced by the client are real ISO instants
         configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-        // Try briefly to obtain time (non-blocking overall, small blocking here to improve chance of sync)
         struct tm timeinfo{};
         unsigned long tstart = millis();
         while (!getLocalTime(&timeinfo) && (millis() - tstart) < 2000) {
             delay(200);
         }
-        api = new HTTPApi(mhz, &wifiManager, serverBase, 80);
-        // Provide microphone instance so HTTPApi can include real noise level
+        api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
         api->setMicrophone(&mic);
         api->begin();
     } else {
-        // If not connected, WiFiManager started AP portal; set LED according to provision outcome
         if (wifiManager.isAPMode()) {
             led.setMode(wifiManager.isProvisionFailed() ? LED_D2::MODE_PROVISION_FAILED : LED_D2::MODE_DISCONNECTED);
         } else {
@@ -105,14 +117,12 @@ void loop() {
 
     if (api) api->handle();
 
-    // WiFi reconnect check — delegated to WiFiManager
+    // WiFi reconnect check
     if (wifiManager.handleReconnect(now, WIFI_RECONNECT_INTERVAL)) {
-        // Reconnected
         led.setMode(LED_D2::MODE_CONNECTED);
         if (!api) {
-            // Build server base from compile-time macros in secrets.h
             String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
-            api = new HTTPApi(mhz, &wifiManager, serverBase, 80);
+            api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
             api->setMicrophone(&mic);
             api->begin();
         }
@@ -121,36 +131,79 @@ void loop() {
     // ===== SENSOR READINGS =====
     if (now - lastReadTime >= READ_INTERVAL) {
         lastReadTime = now;
-        Serial.println("----------------------------------------");
+        Serial.println("========================================");
         Serial.printf("Time: %lu s\n", now / 1000);
+        Serial.println("----------------------------------------");
 
-        if (mhz->isWarming()) {
-            const unsigned long WARMUP_MS = 5000UL;
-            unsigned long elapsed = now;
-            unsigned long remaining = (elapsed < WARMUP_MS) ? (WARMUP_MS - elapsed) / 1000 : 0;
-            Serial.printf("MH-Z19C warming up: %lu s remaining\n", remaining);
-        } else {
-            int co2 = mhz->getCO2();
-            int temp = mhz->getTemperature();
+        // Read MH-Z19C (CO2 and Temperature)
+        if (mhz) {
+            if (mhz->isWarming()) {
+                Serial.println("MH-Z19C warming up...");
+            } else {
+                int co2 = mhz->getCO2();
+                int temp_mhz = mhz->getTemperature();
 
-            if (co2 >= 0) Serial.printf("CO2: %d ppm\n", co2);
-            else          Serial.println("CO2: Read error");
+                if (co2 >= 0) Serial.printf("CO2 (MHZ19C): %d ppm\n", co2);
+                else          Serial.println("CO2 (MHZ19C): Read error");
 
-            if (temp > -999) Serial.printf("Temperature: %d°C\n", temp);
-            else             Serial.println("Temperature: Read error");
-
+                if (temp_mhz > -999) Serial.printf("Temperature (MHZ19C): %d°C\n", temp_mhz);
+                else                 Serial.println("Temperature (MHZ19C): Read error");
+            }
         }
 
+        Serial.println("----------------------------------------");
+
+        // Read AHT21 (Temperature and Humidity)
+        if (aht2x) {
+            float temperature, humidity;
+            if (aht2x->readSensor(temperature, humidity)) {
+                // Only humidity to console (temperature hidden)
+                Serial.printf("Humidity (AHT21): %.1f%%\n", humidity);
+
+                // Apply temperature compensation to ENS160
+                if (ens160) {
+                    ens160->setCompensation(temperature, humidity);
+                }
+            } else {
+                Serial.println("Humidity (AHT21): Read error");
+            }
+        }
+
+        Serial.println("----------------------------------------");
+
+        // Read ENS160 (Air Quality) - only TVOC
+        if (ens160) {
+            if (ens160->isWarming()) {
+                Serial.println("ENS160 warming up...");
+            } else if (ens160->isDataReady()) {
+                // Only TVOC to console (eCO2 and AQI hidden)
+                int tvoc = ens160->getTVOC();
+
+                if (tvoc >= 0) Serial.printf("TVOC (ENS160): %d ppb\n", tvoc);
+                else           Serial.println("TVOC (ENS160): Read error");
+            } else {
+                Serial.println("ENS160: Data not ready (waiting for next sample)");
+            }
+        }
+
+        Serial.println("----------------------------------------");
+
+        // Read microphone (SPL)
         float spl;
         if (mic.readSPL(spl)) {
             Serial.printf("SPL: %.2f dB\n", spl);
         }
 
+        Serial.println("----------------------------------------");
+
+        // WiFi status
         if (wifiManager.isConnected()) {
             Serial.printf("WiFi: Connected, IP: %s, RSSI: %d dBm\n",
                           wifiManager.getLocalIP().c_str(), wifiManager.getRSSI());
-        } else Serial.println("WiFi: Disconnected");
+        } else {
+            Serial.println("WiFi: Disconnected");
+        }
 
-        Serial.println("----------------------------------------\n");
+        Serial.println("========================================\n");
     }
 }

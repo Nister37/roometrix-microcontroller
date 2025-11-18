@@ -13,6 +13,14 @@
 #define WIFI_SSID ""
 #define WIFI_PASSWORD ""
 
+// Optional dedicated SSID name used to enable debugging web server features.
+// When the device is connected to this SSID, the firmware can switch into
+// a special debugging mode (e.g. sensor status page). If not defined, the
+// primary WIFI_SSID is used as the debugging SSID.
+#ifndef DEBUGGING_WIFI_SSID
+#define DEBUGGING_WIFI_SSID
+#endif
+
 // Provisioning AP defaults used when no runtime/caller-provided SSID/pass exist.
 // It's safe to leave the default SSID here. Use empty string for open AP or
 // set a short password if you want to protect provisioning.

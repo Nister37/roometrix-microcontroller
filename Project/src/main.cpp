@@ -10,6 +10,7 @@
 #include "WiFiManager_ESP32.h"
 #include "HTTPApi.h"
 #include "PeopleCounter.h"
+#include "resources/ap_web.h"
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
@@ -55,6 +56,11 @@ void setup() {
     Serial.begin(115200);
     delay(500);
     Serial.println("\n=== ESP32 - MH-Z19C + ENS160 + AHT21 + INMP441 ===\n");
+
+    // Extra startup delay to test power-up sequencing issues on power bank.
+    // Increase/decrease as needed while debugging.
+    delay(3000);
+    Serial.println("[BOOT] Startup delay complete, initializing sensors...");
 
     // Initialize MH-Z19C (CO2 sensor via UART)
     mhz = new MHZ19C(&Serial2);
@@ -180,22 +186,34 @@ void setup() {
     bool connected = wifiManager.autoConnect(nullptr, nullptr);
     if (connected) {
         led.setMode(LED_D2::MODE_CONNECTED);
-        String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
-        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-        struct tm timeinfo{};
-        unsigned long tstart = millis();
-        while (!getLocalTime(&timeinfo) && (millis() - tstart) < 2000) {
-            delay(200);
-        }
-        api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
-        api->setMicrophone(&mic);
-        api->begin();
-    } else {
-        if (wifiManager.isAPMode()) {
-            led.setMode(wifiManager.isProvisionFailed() ? LED_D2::MODE_PROVISION_FAILED : LED_D2::MODE_DISCONNECTED);
+
+        IPAddress ip = WiFi.localIP();
+        Serial.print("[WiFi] Connected, IP address: ");
+        Serial.println(ip);
+
+        String currentSsid = WiFi.SSID();
+        Serial.print("[WiFi] Connected SSID: ");
+        Serial.println(currentSsid);
+
+        if (currentSsid == String(DEBUGGING_WIFI_SSID)) {
+            // Initialize debug status web server (implemented in ap_web)
+            debugWeb_init(mhz, ens160, aht2x, &mic, &peopleCounter);
+            Serial.println("Local debug status WebServer enabled on port 80.");
         } else {
-            led.setMode(LED_D2::MODE_DISCONNECTED);
+            // Normal HTTPApi behavior for production networks
+            String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
+            configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+            struct tm timeinfo{};
+            unsigned long tstart = millis();
+            while (!getLocalTime(&timeinfo) && (millis() - tstart) < 2000) {
+                delay(200);
+            }
+            api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
+            api->setMicrophone(&mic);
+            api->begin();
         }
+    } else {
+        led.setMode(LED_D2::MODE_DISCONNECTED);
     }
 
     Serial.println("Initialization complete.");
@@ -211,7 +229,12 @@ void loop() {
         return;
     }
 
-    if (api) api->handle();
+    // Delegate debug web handling or normal API handling
+    if (WiFi.isConnected() && WiFi.SSID() == String(DEBUGGING_WIFI_SSID)) {
+        debugWeb_handleClient();
+    } else if (api) {
+        api->handle();
+    }
 
     // Update people counter
     peopleCounter.loop();
@@ -219,12 +242,14 @@ void loop() {
     // WiFi reconnect check
     if (wifiManager.handleReconnect(now, WIFI_RECONNECT_INTERVAL)) {
         led.setMode(LED_D2::MODE_CONNECTED);
+#if !ENABLE_LOCAL_STATUS_WEBSERVER
         if (!api) {
             String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
             api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
             api->setMicrophone(&mic);
             api->begin();
         }
+#endif
     }
 
     // ===== SENSOR READINGS & STATUS (every 5s) =====

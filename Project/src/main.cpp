@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <SPIFFS.h>
 #include <Wire.h>
+#include <Preferences.h>
 
 #include "MHZ19C.h"
 #include "ENS160.h"
@@ -8,6 +9,7 @@
 #include "INMP441.h"
 #include "WiFiManager_ESP32.h"
 #include "HTTPApi.h"
+#include "PeopleCounter.h"
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
@@ -27,22 +29,26 @@ INMP441 mic;
 WiFiManager_ESP32 wifiManager;
 HTTPApi* api = nullptr;
 LED_D2 led;
+people_counter::PeopleCounter peopleCounter;
 
-// Keep a small compile-time reference to SERVER_HOST/PORT so static analysis
-// recognizes that including secrets.h is intentional. These are compile-time
-// constants only and do not change runtime behavior.
-#if defined(SERVER_HOST)
-static constexpr const char* cfg_server_host = SERVER_HOST;
-#else
-static constexpr const char* cfg_server_host = "";
-#endif
-#if defined(SERVER_PORT)
-static constexpr int cfg_server_port = SERVER_PORT;
-#else
-static constexpr int cfg_server_port = 0;
-#endif
+// Track last time we printed a full sensor/occupancy status block
+static unsigned long lastReadTime = 0;
 
-unsigned long lastReadTime = 0;
+// Global accessors used by HTTPApi to fetch occupancy information.
+// Returns the current estimated number of people inside the monitored area.
+int32_t getCurrentOccupancy() {
+    return peopleCounter.currentOccupancy();
+}
+// Returns the net occupancy change (enter - exit) since the last successful
+// HTTP POST. Positive means more entries than exits; negative means more
+// exits than entries.
+int32_t getOccupancyDeltaSinceReset() {
+    return peopleCounter.occupancyDeltaSinceReset();
+}
+// Resets the cumulative occupancy delta used for HTTP reporting.
+void resetOccupancyDeltaSinceReset() {
+    peopleCounter.resetOccupancyDeltaSinceReset();
+}
 
 // ===== SETUP =====
 void setup() {
@@ -72,6 +78,96 @@ void setup() {
     // Initialize INMP441
     mic.init();
     Serial.println("# INMP441 SPL ready");
+
+    // Initialize PeopleCounter
+    people_counter::PeopleCounter::Config counterCfg;
+    counterCfg.sdaPin = 22;
+    counterCfg.sclPin = 21;
+    counterCfg.xshutLeftPin = 18;
+    counterCfg.xshutRightPin = 19;
+    counterCfg.leftIsOutside = true;
+    counterCfg.sensorMode = 0; // both sensors
+    counterCfg.prefsNamespace = "doorcntr";
+    counterCfg.logPath = "/session.txt";
+
+    auto counterResult = peopleCounter.begin(counterCfg);
+    if (counterResult == people_counter::PeopleCounter::Result::Ok) {
+        Serial.println("# PeopleCounter ready");
+
+        // Enable verbose occupancy-debug logging (per ENTER/EXIT event)
+        peopleCounter.setDebugEnabled(true);
+
+        // Check if calibration is needed (after erase_flash or first boot)
+        // If userThreshold is still at default (-1) and baselines are defaults (1000mm),
+        // it indicates sensors need calibration
+        Preferences prefs;
+        prefs.begin("doorcntr", true);
+        bool hasCalibration = prefs.isKey("baseL") && prefs.isKey("baseR");
+        prefs.end();
+
+        if (!hasCalibration) {
+            Serial.println("\n==============================================");
+            Serial.println("   ToF SENSORS CALIBRATION REQUIRED");
+            Serial.println("==============================================");
+            Serial.println("The sensors need to be calibrated.");
+            Serial.println("Please ensure the doorway is CLEAR.");
+            Serial.println("Calibration will start in 5 seconds...");
+            Serial.println("==============================================\n");
+
+            // Use GPIO directly for calibration blinking (LED_D2 pin is GPIO 2)
+            const int ledPin = 2;
+            pinMode(ledPin, OUTPUT);
+
+            // Blink LED every 250ms during countdown
+            for (int i = 5; i > 0; i--) {
+                Serial.printf("Starting calibration in %d seconds...\n", i);
+                for (int j = 0; j < 4; j++) {  // 4 blinks per second
+                    digitalWrite(ledPin, HIGH);
+                    delay(125);
+                    digitalWrite(ledPin, LOW);
+                    delay(125);
+                }
+            }
+
+            Serial.println("\n>>> Starting 15-second calibration <<<");
+            Serial.println("Keep the doorway clear during calibration!");
+
+            // Turn LED ON during entire calibration
+            digitalWrite(ledPin, HIGH);
+
+            // Start calibration
+            unsigned long calStart = millis();
+            const unsigned long calDuration = 15000;
+            peopleCounter.startCalibration(15, true, false);
+
+            // Wait for calibration to complete, processing loop
+            unsigned long lastProgressPrint = 0;
+            while (millis() - calStart < calDuration) {
+                peopleCounter.loop();
+
+                unsigned long now = millis();
+
+                // Print progress every second
+                if (now - lastProgressPrint >= 1000) {
+                    lastProgressPrint = now;
+                    unsigned long remaining = (calDuration - (now - calStart)) / 1000;
+                    Serial.printf("Calibration: %lu s remaining\n", remaining);
+                }
+
+                delay(10); // Small delay to prevent tight loop
+            }
+
+            // Turn LED OFF after calibration completes
+            digitalWrite(ledPin, LOW);
+
+            // Calibration finished; any baseline information is managed internally
+            Serial.println(">>> Calibration complete! <<<\n");
+        } else {
+            Serial.println("# ToF sensors already calibrated (baselines loaded from preferences)");
+        }
+    } else {
+        Serial.println("# PeopleCounter initialization failed");
+    }
 
     // Initialize SPIFFS
     if (!SPIFFS.begin(true)) Serial.println("SPIFFS mount failed!");
@@ -117,6 +213,9 @@ void loop() {
 
     if (api) api->handle();
 
+    // Update people counter
+    peopleCounter.loop();
+
     // WiFi reconnect check
     if (wifiManager.handleReconnect(now, WIFI_RECONNECT_INTERVAL)) {
         led.setMode(LED_D2::MODE_CONNECTED);
@@ -128,7 +227,7 @@ void loop() {
         }
     }
 
-    // ===== SENSOR READINGS =====
+    // ===== SENSOR READINGS & STATUS (every 5s) =====
     if (now - lastReadTime >= READ_INTERVAL) {
         lastReadTime = now;
         Serial.println("========================================");
@@ -196,13 +295,16 @@ void loop() {
 
         Serial.println("----------------------------------------");
 
-        // WiFi status
-        if (wifiManager.isConnected()) {
-            Serial.printf("WiFi: Connected, IP: %s, RSSI: %d dBm\n",
-                          wifiManager.getLocalIP().c_str(), wifiManager.getRSSI());
-        } else {
-            Serial.println("WiFi: Disconnected");
-        }
+        // People Counter short status (difference only)
+        int32_t windowDelta = peopleCounter.getOccupancyDelta();
+        int32_t totalDelta = peopleCounter.occupancyDeltaSinceReset();
+        int32_t currentOcc = peopleCounter.currentOccupancy();
+
+        Serial.printf("People Counter occupancy change (last %d ms): %ld\n",
+                      READ_INTERVAL, (long)windowDelta);
+        Serial.printf("Cumulative occupancy delta since last HTTP send: %ld\n",
+                      (long)totalDelta);
+        Serial.printf("Estimated current occupancy: %ld\n", (long)currentOcc);
 
         Serial.println("========================================\n");
     }

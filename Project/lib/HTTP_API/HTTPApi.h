@@ -10,6 +10,12 @@ class INMP441;
 class ENS160;
 class AHT2x;
 
+// Global helpers implemented in main.cpp and used by HTTPApi to fetch
+// people-counter information.
+extern int32_t getCurrentOccupancy();
+extern int32_t getOccupancyDeltaSinceReset();
+extern void resetOccupancyDeltaSinceReset();
+
 /**
  * @file HTTPApi.h
  * @brief Lightweight HTTP client used by the device to send data to a Data Collector

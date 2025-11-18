@@ -122,7 +122,8 @@ bool HTTPApi::sendReading() {
     Serial.printf("HTTPApi: POST %s\n", url.c_str());
 
     // Build JSON payload according to the Data Collector schema
-    DynamicJsonDocument doc(512);  // reduced size (removed additional fields)
+    DynamicJsonDocument doc(1024);
+
     doc["timestamp"] = makeIsoTimestamp();
     // sensor id: prefer compile-time SENSOR_ID macro if present
 #ifdef SENSOR_ID
@@ -195,22 +196,29 @@ bool HTTPApi::sendReading() {
         }
     }
     doc["noise_last"] = splVal;
-    doc["occupancy_last"] = DUMMY_OCCUPANCY;
+
+    // People counter: send only the cumulative occupancy delta since last HTTP send
+    // Positive value means more people entered than left; negative means more left.
+    int32_t occupancyDelta = getOccupancyDeltaSinceReset();
+    doc["occupancy"] = occupancyDelta;
 
     String payload;
     serializeJson(doc, payload);
-    Serial.printf("HTTPApi: payload=%s\n", payload.c_str());
+
+    Serial.print("HTTPApi: payload=");
+    Serial.println(payload);
 
     http.begin(url);
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(payload);
 
     if (code > 0) {
-        // read response body for both success and error codes
         String body = http.getString();
         Serial.printf("HTTPApi: POST returned code=%d body=%s\n", code, body.c_str());
         http.end();
-        return (code == 200);
+        // On successful send, reset the occupancy delta accumulator
+        resetOccupancyDeltaSinceReset();
+        return true;
     } else {
         String err = HTTPClient::errorToString(code);
         Serial.printf("HTTPApi: POST failed, code=%d, err=%s\n", code, err.c_str());

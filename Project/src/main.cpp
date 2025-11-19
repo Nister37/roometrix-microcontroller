@@ -9,6 +9,7 @@
 #include "INMP441.h"
 #include "WiFiManager_ESP32.h"
 #include "HTTPApi.h"
+#include "OfflineBuffer.h"
 #include "PeopleCounter.h"
 #include "resources/ap_web.h"
 #if __has_include("secrets.h")
@@ -196,8 +197,14 @@ void setup() {
         Serial.println(currentSsid);
 
         if (currentSsid == String(DEBUGGING_WIFI_SSID)) {
-            // Initialize debug status web server (implemented in ap_web)
-            debugWeb_init(mhz, ens160, aht2x, &mic, &peopleCounter);
+            // In debug WiFi, create HTTPApi so debug page can inspect it
+            String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
+            api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
+            api->setMicrophone(&mic);
+            api->restoreOfflineBufferFromFlash();
+            api->begin();
+
+            debugWeb_init(mhz, ens160, aht2x, &mic, &peopleCounter, api);
             Serial.println("Local debug status WebServer enabled on port 80.");
         } else {
             // Normal HTTPApi behavior for production networks
@@ -210,6 +217,7 @@ void setup() {
             }
             api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
             api->setMicrophone(&mic);
+            api->restoreOfflineBufferFromFlash();
             api->begin();
         }
     } else {
@@ -247,6 +255,7 @@ void loop() {
             String serverBase = String("http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT);
             api = new HTTPApi(mhz, ens160, aht2x, &wifiManager, serverBase, 80);
             api->setMicrophone(&mic);
+            api->restoreOfflineBufferFromFlash();
             api->begin();
         }
 #endif

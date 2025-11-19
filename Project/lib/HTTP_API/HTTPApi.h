@@ -2,6 +2,7 @@
 #define HTTPAPI_H
 
 #include <Arduino.h>
+#include <OfflineBuffer.h>
 
 // Forward declarations to avoid requiring headers here
 class MHZ19C;
@@ -67,6 +68,25 @@ public:
      */
     void setMicrophone(INMP441* mic) { _mic = mic; }
 
+    /**
+     * @brief Restore any previously backed-up offline samples from SPIFFS.
+     */
+    void restoreOfflineBufferFromFlash();
+
+    // ---- Debug helpers for local web UI ----
+    size_t getOfflineBufferSize() const { return _offlineBuffer.size(); }
+    uint32_t getSampleIntervalMs() const { return _sampleIntervalMs; }
+    const OfflineSample* getOfflineSample(size_t index) const { return _offlineBuffer.getSample(index); }
+
+    // last successful ping time (millis since boot), 0 if never
+    unsigned long getLastSuccessfulPingMillis() const { return _lastSuccessfulPingMillis; }
+
+    // access to last backup timestamps (epoch millis when backup completed)
+    size_t getBackupTimestampsCount() const { return _backupTimestampsCount; }
+    unsigned long getBackupTimestamp(size_t idx) const {
+        return (idx < _backupTimestampsCount) ? _backupTimestamps[idx] : 0UL;
+    }
+
 private:
     MHZ19C* _mhz19c;                ///< optional pointer to MHZ19C CO2 sensor
     ENS160* _ens160;                ///< optional pointer to ENS160 air quality sensor
@@ -89,9 +109,27 @@ private:
     // Next delay before performing the next action (ms)
     unsigned long _nextDelayMs;
 
+    // Offline buffering helpers
+    OfflineBuffer _offlineBuffer;
+    uint32_t _sampleIntervalMs;   // same as _sendIntervalMs
+    uint32_t _lastSampleMillis;   // last time we captured a sample
+    uint32_t _backupIntervalMs;   // 6 hours
+    uint32_t _lastBackupMillis;   // last time we saved to Flash
+    bool     _isOnline;           // true after successful ping; false on failures
+
+    // track last successful ping timestamp
+    unsigned long _lastSuccessfulPingMillis{0};
+
+    // ring buffer of up to 5 recent backup completion timestamps
+    static const size_t kMaxBackupTimestamps = 5;
+    unsigned long _backupTimestamps[kMaxBackupTimestamps]{};
+    size_t        _backupTimestampsCount{0};
+
     // Helper actions
     bool doPing();                 ///< perform GET /api/v1/sensor/ping
     bool sendReading();            ///< perform POST /api/v1/sensor with JSON payload
+    bool sendBufferedReadings();
+    bool readSensorsIntoSample(OfflineSample& out);
     String makeIsoTimestamp();     ///< produce ISO-8601 UTC timestamp
 };
 

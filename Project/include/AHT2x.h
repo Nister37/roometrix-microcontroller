@@ -1,7 +1,3 @@
-#ifndef AHT2X_INCLUDE
-#define AHT2X_INCLUDE
-
+#pragma once
 #include "../lib/AHT2x/AHT2x.h"
-
-#endif // AHT2X_INCLUDE
 

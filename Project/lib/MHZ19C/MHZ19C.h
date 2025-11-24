@@ -128,7 +128,7 @@ private:
     unsigned long _warmupTime; /**< Timestamp when begin() was called */
     int _rxPin; /**< Configured RX pin */
     int _txPin; /**< Configured TX pin */
-    static const unsigned long WARMUP_PERIOD = 5000UL; // 5 seconds
+    static const unsigned long WARMUP_PERIOD = 180000UL; // 3 minutes
 
     /**
      * @brief Read a binary response from the sensor into the provided buffer.

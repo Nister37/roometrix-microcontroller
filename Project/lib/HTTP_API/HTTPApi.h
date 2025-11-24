@@ -130,7 +130,8 @@ private:
     bool sendReading();            ///< perform POST /api/v1/sensor with JSON payload
     bool sendBufferedReadings();
     bool readSensorsIntoSample(OfflineSample& out);
-    String makeIsoTimestamp();     ///< produce ISO-8601 UTC timestamp
+    String makeIsoTimestamp();     ///< produce ISO-8601 UTC timestamp for current time
+    String makeIsoTimestampFromUnix(uint32_t unixTime); ///< convert Unix timestamp to ISO-8601 UTC
 };
 
 #endif // HTTPAPI_H

@@ -26,9 +26,9 @@
 
 // Dummy defaults used when sensor data is not available
 static const int DUMMY_SENSOR_ID = 101;
-static const float DUMMY_TEMPERATURE = 20.0f;
-static const float DUMMY_HUMIDITY = 50.0f;
-static const float DUMMY_CO2 = 400.0f;
+static const float DUMMY_TEMPERATURE = 0.0f;
+static const float DUMMY_HUMIDITY = 0.0f;
+static const float DUMMY_CO2 = 0.0f;
 static const float DUMMY_NOISE = 0.0f;
 static const float DUMMY_TVOC = 0.0f;
 static const int   DUMMY_OCCUPANCY = 0;
@@ -117,11 +117,10 @@ void HTTPApi::handle() {
         _lastBackupMillis = now;
     }
 
-    // 3) Skip HTTP when Wi-Fi is not connected
-    if (!_wifi || !_wifi->isConnected()) {
-        _isOnline = false;
-        return;
-    }
+    // 3) Always attempt HTTP operations regardless of WiFi connection state
+    //    This allows data transmission when any internet connectivity is available
+    //    (e.g., through different networks, mobile hotspot, etc.)
+    //    HTTP operations will naturally fail if no connectivity exists.
 
     if ((now - _lastActionMillis) < _nextDelayMs) return;
 
@@ -200,6 +199,18 @@ bool HTTPApi::readSensorsIntoSample(OfflineSample& out) {
     out.tvoc        = (uint16_t)DUMMY_TVOC;
     out.noise       = DUMMY_NOISE;
     out.occupancy   = (int16_t)DUMMY_OCCUPANCY;
+
+    // Capture current Unix timestamp (seconds since epoch)
+#ifdef ARDUINO_ARCH_ESP32
+    struct tm timeinfo{};
+    if (getLocalTime(&timeinfo)) {
+        out.timestamp = (uint32_t)mktime(&timeinfo);
+    } else {
+        out.timestamp = millis() / 1000UL;  // Fallback to uptime
+    }
+#else
+    out.timestamp = millis() / 1000UL;
+#endif
 
     bool anyValid = false;
 
@@ -338,37 +349,38 @@ bool HTTPApi::sendBufferedReadings() {
         return false;
     }
 
+    // Each element in the array is a single reading object with the
+    // same shape as the normal /api/v1/sensor payload.
+    // Newest sample is first in the array.
     DynamicJsonDocument doc(16384);
-#ifdef SENSOR_ID
-    doc["sensor_id"] = SENSOR_ID;
-#else
-    doc["sensor_id"] = DUMMY_SENSOR_ID;
-#endif
-
-    JsonArray co2Arr   = doc.createNestedArray("co2_last");
-    JsonArray tempArr  = doc.createNestedArray("temperature_last");
-    JsonArray humArr   = doc.createNestedArray("humidity_last");
-    JsonArray tvocArr  = doc.createNestedArray("tvoc_last");
-    JsonArray noiseArr = doc.createNestedArray("noise_last");
-    JsonArray occArr   = doc.createNestedArray("occupancy");
+    JsonArray readings = doc.to<JsonArray>();
 
     size_t n = _offlineBuffer.size();
     for (size_t i = 0; i < n; ++i) {
         const OfflineSample* s = _offlineBuffer.getSample(i);
         if (!s) continue;
-        co2Arr.add((int)s->co2);
-        tempArr.add(s->temperature);
-        humArr.add(s->humidity);
-        tvocArr.add((int)s->tvoc);
-        noiseArr.add(s->noise);
-        occArr.add((int)s->occupancy);
+
+        JsonObject o = readings.createNestedObject();
+        // Use the timestamp that was stored when the sample was taken
+        o["timestamp"] = makeIsoTimestampFromUnix(s->timestamp);
+#ifdef SENSOR_ID
+        o["sensor_id"] = SENSOR_ID;
+#else
+        o["sensor_id"] = DUMMY_SENSOR_ID;
+#endif
+        o["co2_last"]         = (int)s->co2;
+        o["temperature_last"] = s->temperature;
+        o["humidity_last"]    = s->humidity;
+        o["tvoc_last"]        = (int)s->tvoc;
+        o["noise_last"]       = s->noise;
+        o["occupancy"]        = (int)s->occupancy;
     }
 
     String payload;
     serializeJson(doc, payload);
 
     HTTPClient http;
-    String url = String(_serverBase) + "/api/v1/sensor/bulk";
+    String url = String(_serverBase) + "/api/v1/sensor/batch";
     Serial.printf("HTTPApi: POST %s (bulk, %u samples)\n", url.c_str(), (unsigned)n);
     http.begin(url);
     http.addHeader("Content-Type", "application/json");
@@ -415,3 +427,19 @@ String HTTPApi::makeIsoTimestamp() {
     snprintf(buf, sizeof(buf), "%luZ", secs);
     return String{buf};
 }
+
+String HTTPApi::makeIsoTimestampFromUnix(uint32_t unixTime) {
+#ifdef ARDUINO_ARCH_ESP32
+    time_t t = (time_t)unixTime;
+    struct tm timeinfo{};
+    if (gmtime_r(&t, &timeinfo)) {
+        char buf[32];
+        strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
+        return String{buf};
+    }
+#endif
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%luZ", (unsigned long)unixTime);
+    return String{buf};
+}
+

@@ -10,6 +10,7 @@ struct OfflineSample {
     uint16_t tvoc;         // ppb (or 0 / sentinel if invalid)
     float    noise;        // dB (or some SPL-like unit)
     int16_t  occupancy;    // occupancy delta for this sample (can be 0)
+    uint32_t timestamp;    // Unix timestamp (seconds since epoch) when sample was taken
 };
 
 class OfflineBuffer {
